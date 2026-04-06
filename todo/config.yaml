@@ -1,0 +1,32 @@
+# 任务调度配置
+
+# 调度器轮询间隔（秒）
+tick_interval: 120
+
+# 催促与升级
+escalation:
+  remind_interval: 30      # 分钟：两次催促之间的间隔
+  max_remind: 3            # 催促多少次后升级
+  max_escalation: 3        # 最大升级级别（0=普通, 1=提醒, 2=主管, 3=紧急）
+
+# 各分类的 SLA 时限（分钟）
+# 根据你的业务调整分类名称和时限
+sla:
+  退款审批: 120
+  质量判定: 240
+  改地址确认: 60
+  知识补充: 1440
+
+# 优先级系数（乘以 SLA 基础时限）
+priority_factor:
+  0: 0.5       # P0 紧急：SLA 减半
+  1: 0.75      # P1 高
+  2: 1.0       # P2 普通
+  3: 1.5       # P3 低
+
+# 通知模板
+templates:
+  new_task: "新任务 [{task_id}] {category}：{summary}"
+  remind: "催促 [{task_id}] {category}（已等待 {elapsed} 分钟）：{summary}"
+  escalate: "升级 [{task_id}] → 级别{level}：{summary}"
+  resolved: "已完成 [{task_id}] {category}：{resolution}"

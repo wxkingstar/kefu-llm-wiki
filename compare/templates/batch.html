@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>批量评测</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f5f5; color: #333; }
+    .header { background: #1a1a2e; color: white; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+    .header h1 { font-size: 18px; font-weight: 500; }
+    .header a { color: #88a0ff; text-decoration: none; }
+    .container { max-width: 1200px; margin: 0 auto; padding: 24px; }
+    .controls { background: white; border-radius: 8px; padding: 16px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); display: flex; gap: 12px; align-items: center; }
+    .btn { padding: 8px 20px; background: #4a6cf7; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+    .btn:hover { background: #3a5ce7; }
+    .btn:disabled { background: #ccc; }
+    .results-table { width: 100%; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); overflow: hidden; }
+    .results-table table { width: 100%; border-collapse: collapse; }
+    .results-table th { background: #f8f9fa; padding: 12px 16px; text-align: left; font-size: 13px; color: #666; border-bottom: 1px solid #eee; }
+    .results-table td { padding: 12px 16px; font-size: 13px; border-bottom: 1px solid #f0f0f0; }
+    .score-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 500; }
+    .score-high { background: #d4edda; color: #155724; }
+    .score-mid { background: #fff3cd; color: #856404; }
+    .score-low { background: #f8d7da; color: #721c24; }
+    .winner-ai { color: #4a6cf7; font-weight: 500; }
+    .winner-human { color: #e67e22; font-weight: 500; }
+    .summary-panel { background: white; border-radius: 8px; padding: 20px; margin-top: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    .summary-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; text-align: center; }
+    .summary-item .value { font-size: 24px; font-weight: bold; }
+    .summary-item .label { font-size: 12px; color: #999; }
+    .progress { margin-top: 12px; height: 4px; background: #eee; border-radius: 2px; overflow: hidden; }
+    .progress-bar { height: 100%; background: #4a6cf7; transition: width 0.3s; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>批量评测</h1>
+    <a href="/">&larr; 单会话对比</a>
+  </div>
+
+  <div class="container">
+    <div class="controls">
+      <button class="btn" onclick="loadAndRun()">加载会话并批量评测</button>
+      <span id="status" style="font-size:13px;color:#666;"></span>
+      <div class="progress" style="flex:1;"><div class="progress-bar" id="progress" style="width:0%"></div></div>
+    </div>
+
+    <div class="results-table">
+      <table>
+        <thead>
+          <tr>
+            <th>会话ID</th>
+            <th>分类</th>
+            <th>准确性</th>
+            <th>完整性</th>
+            <th>专业性</th>
+            <th>语气</th>
+            <th>均分</th>
+            <th>胜者</th>
+          </tr>
+        </thead>
+        <tbody id="results-body">
+          <tr><td colspan="8" style="text-align:center;color:#999;padding:40px;">点击「加载会话并批量评测」开始</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="summary-panel" id="summary" style="display:none;">
+      <h3 style="margin-bottom:16px;font-size:14px;color:#666;">评测汇总</h3>
+      <div class="summary-grid" id="summary-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    async function loadAndRun() {
+      document.getElementById('status').textContent = '加载会话...';
+      const resp = await fetch('/api/sessions?since=10080&limit=30');
+      const sessions = await resp.json();
+
+      if (!sessions.length) {
+        document.getElementById('status').textContent = '无会话数据（需要实现 hooks/session_source.sh）';
+        return;
+      }
+
+      const ids = sessions.map(s => s.session_id);
+      document.getElementById('status').textContent = `评测 ${ids.length} 条会话...`;
+      document.getElementById('results-body').innerHTML = '';
+
+      const batchResp = await fetch('/api/batch-compare', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({session_ids: ids}),
+      });
+      const results = await batchResp.json();
+
+      let totalScores = {accuracy:0, completeness:0, professionalism:0, tone:0};
+      let aiWins = 0, humanWins = 0, ties = 0;
+
+      results.forEach((r, i) => {
+        const s = r.score || {};
+        const dims = ['accuracy','completeness','professionalism','tone'];
+        const scores = dims.map(d => (s[d]||{}).score || 0);
+        const avg = (scores.reduce((a,b)=>a+b,0)/4).toFixed(1);
+
+        dims.forEach(d => { totalScores[d] += (s[d]||{}).score || 0; });
+        if (s.winner === 'ai') aiWins++;
+        else if (s.winner === 'human') humanWins++;
+        else ties++;
+
+        const badge = (v) => {
+          const cls = v >= 8 ? 'score-high' : v >= 6 ? 'score-mid' : 'score-low';
+          return `<span class="score-badge ${cls}">${v}</span>`;
+        };
+        const winnerCls = s.winner === 'ai' ? 'winner-ai' : s.winner === 'human' ? 'winner-human' : '';
+
+        document.getElementById('results-body').innerHTML +=
+          `<tr>
+            <td>${r.session_id}</td>
+            <td>${r.category}</td>
+            ${scores.map(v => `<td>${badge(v)}</td>`).join('')}
+            <td>${badge(avg)}</td>
+            <td class="${winnerCls}">${s.winner === 'ai' ? 'AI' : s.winner === 'human' ? '人工' : '平局'}</td>
+          </tr>`;
+
+        document.getElementById('progress').style.width = `${(i+1)/results.length*100}%`;
+      });
+
+      const n = results.length || 1;
+      document.getElementById('status').textContent = `完成: ${results.length} 条`;
+      document.getElementById('summary').style.display = 'block';
+      document.getElementById('summary-grid').innerHTML = `
+        <div class="summary-item"><div class="value">${(totalScores.accuracy/n).toFixed(1)}</div><div class="label">准确性</div></div>
+        <div class="summary-item"><div class="value">${(totalScores.completeness/n).toFixed(1)}</div><div class="label">完整性</div></div>
+        <div class="summary-item"><div class="value">${(totalScores.professionalism/n).toFixed(1)}</div><div class="label">专业性</div></div>
+        <div class="summary-item"><div class="value">${(totalScores.tone/n).toFixed(1)}</div><div class="label">语气</div></div>
+        <div class="summary-item"><div class="value winner-ai">${aiWins}:${humanWins}</div><div class="label">AI:人工 胜负</div></div>
+      `;
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# kefu-cli — 客服数据工具
+#
+# 通过 hooks/ 目录下的适配器脚本获取数据，不直接连接数据库。
+# 每个 hook 脚本接收标准化参数，返回标准化格式的输出。
+#
+# 用法:
+#   bash cli/kefu <domain> <action> [args...]
+#
+# 查询类:
+#   kefu order info <订单号>              查询订单详情
+#   kefu order list <用户ID>              查询用户订单列表
+#   kefu product info <商品ID>            查询商品信息
+#   kefu product search <关键词>          搜索商品
+#   kefu shipping track <订单号>          查询物流轨迹
+#
+# 操作类（默认 DRY-RUN，设置 KEFU_LIVE=1 真实执行）:
+#   kefu order cancel <订单号> [原因]
+#   kefu order refund <订单号> [原因]
+#   kefu order update-address <订单号> <新地址>
+#   kefu ticket create <分类> <摘要> [--user-id ID] [--priority N]
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+HOOKS_DIR="$PROJECT_DIR/hooks"
+ACTION_LOG="$SCRIPT_DIR/action.log"
+LIVE_MODE="${KEFU_LIVE:-0}"
+
+# ============================================================
+# 输入清洗
+# ============================================================
+sanitize_input() {
+  # 移除 SQL 注入相关字符
+  echo "$1" | sed "s/['\";\\\\]//g" | head -c 200
+}
+
+mask_id_card() {
+  # 身份证号脱敏：保留前3后4
+  echo "$1" | sed -E 's/^(.{3}).+(.{4})$/\1***********\2/'
+}
+
+mask_phone() {
+  # 手机号脱敏：保留前3后4
+  echo "$1" | sed -E 's/^(.{3}).+(.{4})$/\1****\2/'
+}
+
+# ============================================================
+# 日志
+# ============================================================
+log_action() {
+  local mode="$1"
+  local action="$2"
+  local detail="$3"
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] [$mode] $action | $detail" >> "$ACTION_LOG"
+}
+
+# ============================================================
+# Hook 调用
+# ============================================================
+call_hook() {
+  local hook_name="$1"
+  shift
+  local hook_path="$HOOKS_DIR/${hook_name}.sh"
+
+  if [ ! -x "$hook_path" ]; then
+    echo "ERROR: hook 未实现: $hook_name"
+    echo "请在 $hook_path 中实现此 hook"
+    echo ""
+    echo "参考 hooks/examples/ 中的示例实现"
+    exit 1
+  fi
+
+  "$hook_path" "$@"
+}
+
+# ============================================================
+# 命令路由
+# ============================================================
+if [ $# -lt 2 ]; then
+  echo "用法: kefu <domain> <action> [args...]"
+  echo ""
+  echo "查询类:"
+  echo "  kefu order info <订单号>"
+  echo "  kefu order list <用户ID>"
+  echo "  kefu product info <商品ID>"
+  echo "  kefu product search <关键词>"
+  echo "  kefu shipping track <订单号>"
+  echo ""
+  echo "操作类 (DRY-RUN模式，设置 KEFU_LIVE=1 真实执行):"
+  echo "  kefu order cancel <订单号> [原因]"
+  echo "  kefu order refund <订单号> [原因]"
+  echo "  kefu order update-address <订单号> <新地址>"
+  echo "  kefu ticket create <分类> <摘要> [--user-id ID]"
+  exit 0
+fi
+
+DOMAIN="$1"
+ACTION="$2"
+shift 2
+
+case "$DOMAIN" in
+  order)
+    case "$ACTION" in
+      info)
+        [ $# -lt 1 ] && { echo "用法: kefu order info <订单号>"; exit 1; }
+        order_sn=$(sanitize_input "$1")
+        log_action "QUERY" "order.info" "$order_sn"
+        call_hook "order_query" info "$order_sn"
+        ;;
+      list)
+        [ $# -lt 1 ] && { echo "用法: kefu order list <用户ID>"; exit 1; }
+        user_id=$(sanitize_input "$1")
+        log_action "QUERY" "order.list" "user=$user_id"
+        call_hook "order_query" list "$user_id"
+        ;;
+      cancel)
+        [ $# -lt 1 ] && { echo "用法: kefu order cancel <订单号> [原因]"; exit 1; }
+        order_sn=$(sanitize_input "$1")
+        reason="${2:-用户主动取消}"
+        if [ "$LIVE_MODE" = "1" ]; then
+          log_action "EXECUTE" "order.cancel" "$order_sn | $reason"
+          call_hook "order_action" cancel "$order_sn" "$reason"
+        else
+          log_action "DRY-RUN" "order.cancel" "$order_sn | $reason"
+          echo "[DRY-RUN] 将取消订单: $order_sn"
+          echo "  原因: $reason"
+          echo "  设置 KEFU_LIVE=1 以真实执行"
+        fi
+        ;;
+      refund)
+        [ $# -lt 1 ] && { echo "用法: kefu order refund <订单号> [原因]"; exit 1; }
+        order_sn=$(sanitize_input "$1")
+        reason="${2:-用户申请退款}"
+        if [ "$LIVE_MODE" = "1" ]; then
+          log_action "EXECUTE" "order.refund" "$order_sn | $reason"
+          call_hook "order_action" refund "$order_sn" "$reason"
+        else
+          log_action "DRY-RUN" "order.refund" "$order_sn | $reason"
+          echo "[DRY-RUN] 将申请退款: $order_sn"
+          echo "  原因: $reason"
+          echo "  设置 KEFU_LIVE=1 以真实执行"
+        fi
+        ;;
+      update-address)
+        [ $# -lt 2 ] && { echo "用法: kefu order update-address <订单号> <新地址>"; exit 1; }
+        order_sn=$(sanitize_input "$1")
+        new_addr="$2"
+        if [ "$LIVE_MODE" = "1" ]; then
+          log_action "EXECUTE" "order.update-address" "$order_sn"
+          call_hook "order_action" update-address "$order_sn" "$new_addr"
+        else
+          log_action "DRY-RUN" "order.update-address" "$order_sn"
+          echo "[DRY-RUN] 将修改收货地址: $order_sn"
+          echo "  新地址: $new_addr"
+          echo "  设置 KEFU_LIVE=1 以真实执行"
+        fi
+        ;;
+      *)
+        echo "未知操作: order $ACTION"
+        exit 1
+        ;;
+    esac
+    ;;
+
+  product)
+    case "$ACTION" in
+      info)
+        [ $# -lt 1 ] && { echo "用法: kefu product info <商品ID>"; exit 1; }
+        product_id=$(sanitize_input "$1")
+        log_action "QUERY" "product.info" "$product_id"
+        call_hook "product_query" info "$product_id"
+        ;;
+      search)
+        [ $# -lt 1 ] && { echo "用法: kefu product search <关键词>"; exit 1; }
+        keyword=$(sanitize_input "$1")
+        log_action "QUERY" "product.search" "$keyword"
+        call_hook "product_query" search "$keyword"
+        ;;
+      *)
+        echo "未知操作: product $ACTION"
+        exit 1
+        ;;
+    esac
+    ;;
+
+  shipping)
+    case "$ACTION" in
+      track)
+        [ $# -lt 1 ] && { echo "用法: kefu shipping track <订单号>"; exit 1; }
+        order_sn=$(sanitize_input "$1")
+        log_action "QUERY" "shipping.track" "$order_sn"
+        call_hook "shipping_query" track "$order_sn"
+        ;;
+      *)
+        echo "未知操作: shipping $ACTION"
+        exit 1
+        ;;
+    esac
+    ;;
+
+  ticket)
+    case "$ACTION" in
+      create)
+        [ $# -lt 2 ] && { echo "用法: kefu ticket create <分类> <摘要> [--user-id ID] [--priority N]"; exit 1; }
+        category="$1"
+        summary="$2"
+        shift 2
+        extra_args="$*"
+        log_action "EXECUTE" "ticket.create" "$category | $summary"
+        call_hook "ticket_action" create "$category" "$summary" $extra_args
+        ;;
+      *)
+        echo "未知操作: ticket $ACTION"
+        exit 1
+        ;;
+    esac
+    ;;
+
+  *)
+    echo "未知域: $DOMAIN"
+    echo "可用: order, product, shipping, ticket"
+    exit 1
+    ;;
+esac

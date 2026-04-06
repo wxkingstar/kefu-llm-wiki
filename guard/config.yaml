@@ -1,0 +1,51 @@
+# 安全规则配置
+# 修改此文件来适配你的业务场景
+
+# 操作金额阈值（单位：元）
+amount_thresholds:
+  low_max: 500          # ≤ 此金额：Agent 可直接执行
+  mid_max: 1000         # ≤ 此金额：Agent 执行 + 标记 [需复核]
+  # > mid_max：强制转人工
+
+# 操作频率限制
+rate_limits:
+  refund_per_user_24h: 3        # 同一用户24小时内最多退款次数
+  coupon_per_user_24h: 2        # 同一用户24小时内最多补偿券次数
+  same_order_same_op_24h: 1     # 同一订单同一操作24小时内最多次数
+
+# 风控阈值
+risk_detection:
+  refund_count_30d: 5           # 30天内退款超过此次数 → 标记 [风控]
+
+# 转人工触发条件
+escalation:
+  # 强制转人工关键词（用户消息匹配任一即触发）
+  force_keywords:
+    - 转人工
+    - 找主管
+    - 找经理
+    - 人工客服
+    - 我要投诉
+
+  # 法律/监管威胁关键词
+  legal_keywords:
+    - 12315
+    - 消费者协会
+    - 工商
+    - 律师
+    - 起诉
+    - 曝光
+
+  # 负面情绪关键词
+  negative_keywords:
+    - 骗子
+    - 垃圾
+    - 欺骗
+    - 坑人
+    - 霸王条款
+
+  # 连续负面消息数触发转人工
+  negative_streak_threshold: 3
+
+  # 同一问题追问次数触发转人工
+  repeat_question_threshold: 3
